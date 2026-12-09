@@ -1,0 +1,186 @@
+
+git_current_branch() {
+cat "$(git rev-parse --git-dir 2>/dev/null)/HEAD" | sed -e 's/^.*refs\/heads\///'
+}
+
+alias gs='git status'
+alias gc='git clone'
+alias gae='git add .' #git add everything
+alias gco='f() {
+git checkout $@;
+}; f'
+alias gst='git stash'
+alias gstap='f() {
+git stash apply stash@{$1}
+}; f'
+alias gstp='gst pop'
+alias gstl='gst list'
+alias gpl='git pull'
+alias gplo='f() {
+gpl origin $1;
+}; f'
+alias gp='git push'
+alias gpthis='gp origin $(git_current_branch)'
+alias gpthis!='gp --set-upstream origin $(git_current_branch)'
+alias gcm='git commit -am'
+alias gf='git fetch'
+
+# chery-pick
+alias gcp='f() {
+git cherry-pick $@;
+}; f'
+
+
+# docker
+alias drcri='f() {
+local container="$1"
+
+if [ -z "$container" ]; then
+echo "[ERROR] Usage: drcri <container>"
+return 1
+fi
+
+echo "[INFO] Checking container: $container"
+
+if ! docker inspect "$container" >/dev/null 2>&1; then
+echo "[ERROR] Container does not exist: $container"
+return 1
+fi
+
+local image
+local image_id
+
+image=$(docker inspect "$container" | jq -r ".[0].Config.Image")
+image_id=$(docker inspect "$container" | jq -r ".[0].Image")
+
+if [ -z "$image" ] || [ "$image" = "null" ]; then
+echo "[ERROR] Failed to resolve image"
+return 1
+fi
+
+echo "[INFO] Resolved image: $image"
+echo "[INFO] Resolved image ID: $image_id"
+
+echo "[STEP] Stopping container..."
+if docker stop "$container"; then
+echo "[OK] Container stopped"
+else
+echo "[ERROR] Failed to stop container"
+return 1
+fi
+
+echo "[STEP] Removing container..."
+if docker rm "$container"; then
+echo "[OK] Container removed"
+else
+echo "[ERROR] Failed to remove container"
+return 1
+fi
+
+echo "[STEP] Checking for remaining containers using image..."
+
+local remaining
+remaining=$(docker ps -a --filter "ancestor=$image_id" --format "{{.Names}}")
+
+if [ -n "$remaining" ]; then
+echo "[WARN] Image still in use by:"
+echo "$remaining"
+echo "[SKIP] Not removing image"
+return 0
+fi
+
+echo "[STEP] Removing image..."
+if docker rmi "$image"; then
+echo "[OK] Image removed: $image"
+else
+echo "[ERROR] Failed to remove image"
+return 1
+fi
+
+echo "[DONE] Cleanup complete"
+}; f'
+
+
+# Postgres
+# get db dump from docker container, needs container id, db_user, db_name and location to save dump and filename as arguments
+get_db_dump_from_container() {
+# Check docker exists locally
+if ! command -v docker >/dev/null 2>&1; then
+echo "Error: docker is not installed or not in PATH"
+return 1
+fi
+
+# Validate args
+if [ "$#" -lt 5 ]; then
+echo "Usage: gdbdump <container> <db_user> <db_name> <output_dir> <output_file>"
+return 1
+fi
+
+local container="$1"
+local db_user="$2"
+local db_name="$3"
+local output_dir="$4"
+local output_file="$5"
+
+# Check container exists
+if ! docker inspect "$container" >/dev/null 2>&1; then
+echo "Error: container '$container' does not exist"
+return 1
+fi
+
+# Check container is running
+local running
+running=$(docker inspect -f '{{.State.Running}}' "$container" 2>/dev/null)
+
+if [ "$running" != "true" ]; then
+echo "Error: container '$container' is not running"
+return 1
+fi
+
+# Check pg_dump exists inside container
+if ! docker exec -i "$container" sh -c "command -v pg_dump" \
+>/dev/null 2>&1; then
+echo "Error: pg_dump is not installed inside container '$container'"
+return 1
+fi
+
+# Check psql exists inside container
+if ! docker exec -i "$container" sh -c "command -v psql" \
+>/dev/null 2>&1; then
+echo "Error: psql is not installed inside container '$container'"
+return 1
+fi
+
+# Test database connection
+echo "Testing database connection..."
+
+if ! docker exec -i "$container" \
+psql -U "$db_user" -d "$db_name" -c '\q' \
+>/dev/null 2>&1; then
+echo "Error: unable to connect to database '$db_name' with user '$db_user'"
+return 1
+fi
+
+# Ensure output directory exists
+mkdir -p "$output_dir"
+
+echo "Dumping database '$db_name' from container '$container'..."
+
+docker exec -i "$container" \
+pg_dump -U "$db_user" -d "$db_name" \
+> "$output_dir/$output_file"
+
+local dump_status=$?
+
+if [ $dump_status -eq 0 ]; then
+echo "Dump saved to $output_dir/$output_file"
+else
+echo "Database dump failed"
+return $dump_status
+fi
+}
+
+alias gdbdump='get_db_dump_from_container $1 $2 $3 $4 $5'
+
+# House keeping
+alias rld='source ~/.zshrc'
